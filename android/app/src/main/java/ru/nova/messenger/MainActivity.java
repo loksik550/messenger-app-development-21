@@ -4,8 +4,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.graphics.Rect;
 import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import androidx.core.app.NotificationManagerCompat;
 
@@ -24,8 +31,16 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NovaUpdatePlugin.class);
         registerPlugin(NovaContactsPlugin.class);
         registerPlugin(NovaSharePlugin.class);
+        registerPlugin(NovaGalleryPlugin.class);
         super.onCreate(savedInstanceState);
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().setWebChromeClient(new NovaChromeClient(getBridge()));
+            }
+        } catch (Exception ignored) {
+        }
         applyTextZoom();
+        watchKeyboardGap();
         NovaMessagingService.ensureChannels(this);
         handleCallIntent(getIntent());
         savePushTap(getIntent());
@@ -81,6 +96,44 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         super.onPause();
         isInForeground = false;
+    }
+
+    // Клавиатура иногда закрывается без анимации, и окно остаётся укороченным:
+    // внизу появляется пустая белая полоса. Подгоняем высоту под клавиатуру сами.
+    private void watchKeyboardGap() {
+        try {
+            final View decor = getWindow().getDecorView();
+            final FrameLayout content = findViewById(android.R.id.content);
+            if (content == null) return;
+            decor.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+                try {
+                    View child = content.getChildAt(0);
+                    if (child == null || !(child.getLayoutParams() instanceof FrameLayout.LayoutParams)) return;
+                    WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(decor);
+                    if (insets == null) return;
+                    boolean ime = insets.isVisible(WindowInsetsCompat.Type.ime());
+                    ViewGroup.LayoutParams lp = child.getLayoutParams();
+                    if (!ime) {
+                        if (lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                            lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                            child.requestLayout();
+                        }
+                        return;
+                    }
+                    Rect r = new Rect();
+                    child.getWindowVisibleDisplayFrame(r);
+                    int[] loc = new int[2];
+                    content.getLocationOnScreen(loc);
+                    int want = r.bottom - loc[1];
+                    if (want > 0 && Math.abs(lp.height - want) > 2) {
+                        lp.height = want;
+                        child.requestLayout();
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     private static final int MAX_TEXT_ZOOM = 115;

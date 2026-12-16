@@ -39,6 +39,7 @@ import java.util.Map;
 public class NovaMessagingService extends FirebaseMessagingService {
 
     public static final String CH_MESSAGES = "messages";
+    public static final String CH_MESSAGES_CUSTOM = "messages_custom_sound";
     public static final String CH_CALLS = "calls";
     public static final String CH_CALLS_SILENT = "calls_fullscreen";
     public static final int NOTIF_ID = 1;
@@ -252,9 +253,64 @@ public class NovaMessagingService extends FirebaseMessagingService {
             return;
         }
 
+        String customSound = customNotifySound(ctx);
+        if (customSound != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            b.setChannelId(CH_MESSAGES_CUSTOM);
+            b.setDefaults(NotificationCompat.DEFAULT_LIGHTS | NotificationCompat.DEFAULT_VIBRATE);
+            b.setSound(null);
+        }
         try {
             NotificationManagerCompat.from(ctx).notify(tag, NOTIF_ID, b.build());
+            if (customSound != null) playCustomSound(ctx, customSound);
         } catch (SecurityException ignored) {
+        }
+    }
+
+    /** Путь к звуку сообщений, который пользователь выбрал в настройках приложения. */
+    static String customNotifySound(Context ctx) {
+        try {
+            android.content.SharedPreferences p = ctx.getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE);
+            String path = p.getString("nova_notify_sound_path", null);
+            if (path == null || path.isEmpty()) return null;
+            if (path.startsWith("file://")) path = path.substring(7);
+            java.io.File f = new java.io.File(path);
+            return f.exists() && f.length() > 0 ? f.getAbsolutePath() : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static long lastSoundAt = 0;
+
+    static void playCustomSound(Context ctx, String path) {
+        try {
+            long now = System.currentTimeMillis();
+            if (now - lastSoundAt < 1500) return;
+            android.media.AudioManager am = (android.media.AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null && am.getRingerMode() != android.media.AudioManager.RINGER_MODE_NORMAL) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null && nm.getCurrentInterruptionFilter() > NotificationManager.INTERRUPTION_FILTER_ALL) return;
+                if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    NotificationChannel ch = nm.getNotificationChannel(CH_MESSAGES_CUSTOM);
+                    if (ch != null && ch.getImportance() < NotificationManager.IMPORTANCE_DEFAULT) return;
+                }
+            }
+            lastSoundAt = now;
+            final android.media.MediaPlayer mp = new android.media.MediaPlayer();
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build());
+            mp.setDataSource(path);
+            mp.setOnCompletionListener(m -> { try { m.release(); } catch (Exception ignored) { } });
+            mp.setOnErrorListener((m, w, e) -> { try { m.release(); } catch (Exception ignored) { } return true; });
+            mp.prepare();
+            mp.start();
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                try { if (mp.isPlaying()) mp.stop(); mp.release(); } catch (Exception ignored) { }
+            }, 8000);
+        } catch (Exception ignored) {
         }
     }
 
@@ -265,6 +321,17 @@ public class NovaMessagingService extends FirebaseMessagingService {
         if (nm.getNotificationChannel(CH_MESSAGES) == null) {
             NotificationChannel ch = new NotificationChannel(CH_MESSAGES, "Сообщения", NotificationManager.IMPORTANCE_HIGH);
             ch.setDescription("Новые сообщения");
+            ch.setShowBadge(true);
+            ch.enableVibration(true);
+            ch.enableLights(true);
+            ch.setLightColor(0xFF8B5CF6);
+            ch.setLockscreenVisibility(android.app.Notification.VISIBILITY_PRIVATE);
+            nm.createNotificationChannel(ch);
+        }
+        if (nm.getNotificationChannel(CH_MESSAGES_CUSTOM) == null) {
+            NotificationChannel ch = new NotificationChannel(CH_MESSAGES_CUSTOM, "Сообщения (свой звук)", NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription("Новые сообщения со звуком, выбранным в настройках Nova");
+            ch.setSound(null, null);
             ch.setShowBadge(true);
             ch.enableVibration(true);
             ch.enableLights(true);
